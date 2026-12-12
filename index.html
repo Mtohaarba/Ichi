@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Let,s Chat</title>
+<title>Let's Chat</title>
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
@@ -20,7 +20,7 @@ input::placeholder{color:rgba(255,255,255,.6)}
 <script>
 // ===== ISI DUA BARIS INI DARI SUPABASE =====
 const SUPABASE_URL = "https://rsaqkdoldxoyjeusafid.supabase.co";
-const SUPABASE_KEY = "sb_publishable_IJ441A86VzMXsGX6l9pObQ_0xoTJ3gj"; // anon / publishable key
+const SUPABASE_KEY = ""; // anon / publishable key
 // ===========================================
 
 const {useState,useEffect,useRef}=React;
@@ -50,7 +50,7 @@ function Login(){
     <div className="glass rounded-3xl p-6 w-full max-w-sm space-y-3">
       <h1 className="text-3xl font-bold">Let's Chat</h1>
       <input className=${field} placeholder="No HP atau ID" value=${f.id} onChange=${isi("id")}/>
-      ${daftar&&html`<input className=${field} placeholder="Nama tampilan" value=${f.nama} onChange=${isi("nama")}/>`}
+      ${daftar&&html`<input className=${field} placeholder="Username" value=${f.nama} onChange=${isi("nama")}/>`}
       <input className=${field} type="password" placeholder="Sandi" value=${f.sandi} onChange=${isi("sandi")} onKeyDown=${e=>e.key==="Enter"&&kirim()}/>
       <p className="text-sm text-amber-200">${err}</p>
       <button className=${btn+" w-full"} onClick=${kirim}>${daftar?"Daftar":"Masuk"}</button>
@@ -62,6 +62,7 @@ function Media({path,type}){
   const [url,setUrl]=useState("");
   useEffect(()=>{db.storage.from("media").createSignedUrl(path,86400).then(r=>setUrl(r.data?.signedUrl||""))},[path]);
   if(!url)return html`<div className="w-56 h-32 grid place-items-center text-white/60">Memuat…</div>`;
+  if(type.startsWith("audio"))return html`<audio src=${url} controls className="w-60 max-w-full"/>`;
   return type.startsWith("video")
     ?html`<video src=${url} controls playsInline className="rounded-2xl max-h-72 max-w-full"/>`
     :html`<a href=${url} target="_blank"><img src=${url} alt="Foto" className="rounded-2xl max-h-72 max-w-full"/></a>`;
@@ -71,7 +72,8 @@ function App({uid}){
   const [people,setPeople]=useState({}),[friends,setFriends]=useState([]),[msgs,setMsgs]=useState([]);
   const [active,setActive]=useState(null),[q,setQ]=useState(""),[found,setFound]=useState([]);
   const [text,setText]=useState(""),[busy,setBusy]=useState(false),[online,setOnline]=useState({});
-  const end=useRef();
+  const end=useRef(),rec=useRef();
+  const [recording,setRecording]=useState(false);
 
   async function load(){
     const [p,f,m]=await Promise.all([
@@ -104,9 +106,9 @@ function App({uid}){
   },[active,msgs]);
 
   async function cari(){
-    const s=q.toLowerCase().replace(/[^a-z0-9_]/g,"");
+    const s=q.trim().replace(/[^\p{L}\p{N}_ ]/gu,"");
     if(!s)return;
-    const r=cek(await db.from("profiles").select("*").ilike("handle","%"+s+"%").neq("id",uid).limit(10));
+    const r=cek(await db.from("profiles").select("*").or(`handle.ilike.%${s}%,name.ilike.%${s}%`).neq("id",uid).limit(10));
     if(r.data){setFound(r.data);if(!r.data.length)alert("Pengguna tidak ditemukan.")}
   }
   async function add(id){cek(await db.from("friendships").insert({a:uid,b:id}));load()}
@@ -127,14 +129,52 @@ function App({uid}){
     const file=e.target.files[0];e.target.value="";
     if(!file)return;
     if(file.size>50*1024*1024)return alert("Maksimal 50 MB.");
+    await kirimMedia(file,file.name.split(".").pop(),file.type,active);
+  }
+  async function kirimMedia(data,ext,type,to){
     setBusy(true);
-    const path=uid+"/"+active+"/"+Date.now()+"."+file.name.split(".").pop();
-    const r=cek(await db.storage.from("media").upload(path,file));
-    if(!r.error)await send({media_path:path,media_type:file.type});
+    const path=uid+"/"+to+"/"+Date.now()+"."+ext;
+    const r=cek(await db.storage.from("media").upload(path,data,{contentType:type}));
+    if(!r.error)await send({receiver:to,media_path:path,media_type:type});
     setBusy(false);
   }
+  async function rekam(){
+    if(recording)return rec.current.stop();
+    let stream;
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}catch{return alert("Izinkan akses mikrofon dulu.")}
+    const mp4=MediaRecorder.isTypeSupported("audio/mp4");
+    const r=new MediaRecorder(stream,mp4?{mimeType:"audio/mp4"}:{}),parts=[],to=active;
+    r.ondataavailable=e=>parts.push(e.data);
+    r.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());setRecording(false);
+      if(!r.batal)kirimMedia(new Blob(parts,{type:r.mimeType}),mp4?"m4a":"webm",r.mimeType.split(";")[0],to);
+    };
+    rec.current=r;r.start();setRecording(true);
+  }
+  function batalRekam(){rec.current.batal=true;rec.current.stop()}
+  async function sembunyi(mid){
+    if(!confirm(mid?"Hapus pesan ini untuk kamu saja?":"Hapus semua chat ini untuk kamu saja?"))return;
+    cek(await db.rpc("hide_messages",{other:active,mid}));load();
+  }
+  async function hapusSemua(){
+    if(!confirm("Hapus SEMUA chat ini untuk kalian berdua? Tidak bisa dikembalikan."))return;
+    const r=cek(await db.rpc("delete_chat",{other:active}));
+    if(r.error)return;
+    const files=(r.data||[]).filter(Boolean);
+    for(let i=0;i<files.length;i+=100)cek(await db.storage.from("media").remove(files.slice(i,i+100)));
+    load();
+  }
+  async function hapusKontak(){
+    if(!confirm("Hapus "+nama(active)+" dari kontak?"))return;
+    const f=friends.find(f=>other(f)===active);
+    const r=cek(await db.from("friendships").delete().eq("id",f.id));
+    if(!r.error){setActive(null);load()}
+  }
+  useEffect(()=>{
+    if(active&&!friends.some(f=>other(f)===active&&f.status==="accepted"))setActive(null);
+  },[friends]);
   async function hapus(m){
-    if(!confirm("Hapus pesan ini untuk semua?"))return;
+    if(!confirm("Batalkan kirim? Pesan hilang untuk kalian berdua."))return;
     if(m.media_path)await db.storage.from("media").remove([m.media_path]);
     cek(await db.from("messages").delete().eq("id",m.id));load();
   }
@@ -149,11 +189,11 @@ function App({uid}){
   return html`<div className="h-[100dvh] max-w-5xl mx-auto flex gap-3 p-3">
     <aside className=${"glass rounded-3xl w-full md:w-80 flex-col p-3 gap-2 overflow-y-auto "+(active?"hidden md:flex":"flex")}>
       <div className="flex justify-between items-center">
-        <div><h1 className="text-2xl font-bold">Let,s Chat</h1><p className="text-xs text-white/60">ID kamu: ${people[uid]?.handle}</p></div>
+        <div><h1 className="text-2xl font-bold">Let's Chat</h1><p className="text-xs text-white/60">ID kamu: ${people[uid]?.handle}</p></div>
         <button className="text-sm text-white/70" onClick=${()=>db.auth.signOut()}>Keluar</button>
       </div>
       <div className="flex gap-2">
-        <input className=${field+" !py-2 min-w-0"} placeholder="Cari ID / no HP" value=${q} onChange=${e=>{setQ(e.target.value);setFound([])}} onKeyDown=${e=>e.key==="Enter"&&cari()}/>
+        <input className=${field+" !py-2 min-w-0"} placeholder="Cari username / ID" value=${q} onChange=${e=>{setQ(e.target.value);setFound([])}} onKeyDown=${e=>e.key==="Enter"&&cari()}/>
         <button className=${btn} onClick=${cari}>Cari</button>
       </div>
       ${found.map(p=>{const f=friends.find(f=>other(f)===p.id);return html`<div key=${p.id} className="flex items-center justify-between p-2 rounded-2xl bg-white/10">
@@ -168,7 +208,7 @@ function App({uid}){
       ${teman.map(id=>{const c=chat(id),last=c.at(-1),n=c.filter(m=>m.sender===id&&!m.read).length;return html`
         <button key=${id} onClick=${()=>setActive(id)} className=${"flex items-center gap-3 p-2 rounded-2xl text-left "+(active===id?"bg-white/20":"hover:bg-white/10")}>
           ${avatar(id)}
-          <span className="flex-1 min-w-0"><b className="block">${nama(id)}</b><small className="block truncate text-white/60">${last?(last.body||"Foto/video"):"Mulai ngobrol"}</small></span>
+          <span className="flex-1 min-w-0"><b className="block">${nama(id)}</b><small className="block truncate text-white/60">${last?(last.body||"Media"):"Mulai ngobrol"}</small></span>
           ${n>0&&html`<span className="rounded-full bg-cyan-500 text-xs px-2 py-0.5">${n}</span>`}
         </button>`})}
     </aside>
@@ -177,6 +217,7 @@ function App({uid}){
         <header className="glass rounded-full flex items-center gap-3 p-2">
           <button className="md:hidden px-2 text-2xl" aria-label="Kembali" onClick=${()=>setActive(null)}>‹</button>
           ${avatar(active)}<div><b>${nama(active)}</b><p className="text-xs text-white/60">${online[active]?"online":"offline"}</p></div>
+          <div className="ml-auto flex flex-col items-end text-xs pr-4"><button onClick=${()=>sembunyi(null)}>Hapus chat saya</button><button className="text-rose-200" onClick=${hapusSemua}>Hapus untuk semua</button><button className="text-rose-200" onClick=${hapusKontak}>Hapus kontak</button></div>
         </header>
         <div className="flex-1 overflow-y-auto space-y-2 px-1">
           ${list.map(m=>{const me=m.sender===uid;return html`<div key=${m.id} className=${"flex "+(me?"justify-end":"justify-start")}>
@@ -184,7 +225,8 @@ function App({uid}){
               ${m.media_path&&html`<${Media} path=${m.media_path} type=${m.media_type}/>`}
               ${m.body&&html`<p className="whitespace-pre-wrap break-words">${m.body}</p>`}
               <div className="text-[11px] text-white/60 text-right">
-                ${me&&html`<button className="mr-2" onClick=${()=>hapus(m)}>hapus</button>`}
+                ${me&&html`<button className="mr-2" onClick=${()=>hapus(m)}>batalkan kirim</button>`}
+                <button className="mr-2" onClick=${()=>sembunyi(m.id)}>hapus</button>
                 ${jam(m.created_at)} ${me&&html`<span className=${m.read?"text-cyan-300":""}>${m.read?"✓✓":"✓"}</span>`}
               </div>
             </div></div>`})}
@@ -192,8 +234,9 @@ function App({uid}){
         </div>
         <footer className="glass rounded-full flex items-center gap-2 p-2">
           <label className="px-3 text-2xl cursor-pointer" aria-label="Kirim foto atau video">${busy?"⏳":"+"}<input type="file" accept="image/*,video/*" hidden disabled=${busy} onChange=${kirimFile}/></label>
-          <input className="flex-1 min-w-0 bg-transparent outline-none" placeholder="Ketik pesan" value=${text} onChange=${e=>setText(e.target.value)} onKeyDown=${e=>e.key==="Enter"&&kirimTeks()}/>
-          <button className=${btn} onClick=${kirimTeks}>Kirim</button>
+          ${recording?html`<span className="flex-1 text-rose-200">● Merekam…</span><button onClick=${batalRekam}>Batal</button>`:html`<input className="flex-1 min-w-0 bg-transparent outline-none" placeholder="Ketik pesan" value=${text} onChange=${e=>setText(e.target.value)} onKeyDown=${e=>e.key==="Enter"&&kirimTeks()}/>`}
+          <button className="text-xl px-1" aria-label="Voice note" disabled=${busy} onClick=${rekam}>${recording?"⏹️":"🎤"}</button>
+          ${!recording&&html`<button className=${btn} onClick=${kirimTeks}>Kirim</button>`}
         </footer>`}
     </main></div>`;
 }
